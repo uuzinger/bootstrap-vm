@@ -1,0 +1,140 @@
+- name: Bootstrap new VM (Ubuntu/Debian baseline)
+  hosts: newvms
+  become: true
+
+  vars:
+    nas_ip: "192.168.1.250"
+    nas_host: "nas"
+
+    nfs_src: "nas:/pool"
+    nfs_path: "/vol1"
+    nfs_opts: "defaults,_netdev,nofail,x-systemd.automount"
+
+    librenms_agent_dir: "/opt/librenms-agent"
+    check_mk_bin_src: "{{ librenms_agent_dir }}/check_mk_agent"
+    check_mk_bin_dst: "/usr/bin/check_mk_agent"
+
+  tasks:
+    - name: Ensure NAS entry exists in /etc/hosts
+      lineinfile:
+        path: /etc/hosts
+        line: "{{ nas_ip }} {{ nas_host }}"
+        state: present
+
+    - name: Deploy 10-rsyslog.conf
+      copy:
+        src: files/10-rsyslog.conf
+        dest: /etc/rsyslog.d/10-rsyslog.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart rsyslog
+
+    - name: Install baseline packages
+      apt:
+        name:
+          - snmpd
+          - nfs-common
+          - git
+        state: present
+        update_cache: true
+
+    - name: Deploy snmpd.conf
+      copy:
+        src: files/snmpd.conf
+        dest: /etc/snmp/snmpd.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart snmpd
+
+    - name: Enable and start snmpd
+      service:
+        name: snmpd
+        enabled: true
+        state: started
+
+    # --- LibreNMS SNMP helper: distro script ---
+    - name: Install LibreNMS distro script for snmpd
+      get_url:
+        url: https://raw.githubusercontent.com/librenms/librenms-agent/master/snmp/distro
+        dest: /usr/bin/distro
+        mode: "0755"
+        owner: root
+        group: root
+
+
+    # --- LibreNMS/Checkmk agent install ---
+    - name: Clone/update LibreNMS agent repo
+      git:
+        repo: "https://github.com/librenms/librenms-agent.git"
+        dest: "{{ librenms_agent_dir }}"
+        update: true
+
+    - name: Install check_mk_agent binary
+      copy:
+        src: "{{ check_mk_bin_src }}"
+        dest: "{{ check_mk_bin_dst }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install systemd unit files for check_mk
+      copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - { src: "{{ librenms_agent_dir }}/check_mk@.service", dest: "/etc/systemd/system/check_mk@.service" }
+        - { src: "{{ librenms_agent_dir }}/check_mk.socket",   dest: "/etc/systemd/system/check_mk.socket" }
+      notify: Reload systemd
+
+    - name: Enable and start check_mk socket
+      systemd:
+        name: check_mk.socket
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    # --- NFS mount ---
+    - name: Ensure /vol1 exists
+      file:
+        path: "{{ nfs_path }}"
+        state: directory
+        mode: "0755"
+
+    - name: Ensure NFS fstab entry exists
+      mount:
+        path: "{{ nfs_path }}"
+        src: "{{ nfs_src }}"
+        fstype: nfs
+        opts: "{{ nfs_opts }}"
+        state: present
+
+    - name: Mount NFS
+      mount:
+        path: "{{ nfs_path }}"
+        src: "{{ nfs_src }}"
+        fstype: nfs
+        opts: "{{ nfs_opts }}"
+        state: mounted
+
+  handlers:
+    - name: Restart snmpd
+      service:
+        name: snmpd
+        state: restarted
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: true
+
+    - name: Restart rsyslog
+      service:
+        name: rsyslog
+        state: restarted
+

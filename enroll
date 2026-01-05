@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<EOF
+Usage:
+  enroll <ip> <user>
+
+Example:
+  enroll 192.168.1.38 zinger
+
+What this does:
+  - Tests SSH connectivity to the VM
+  - Runs the Ansible bootstrap playbook
+EOF
+}
+
+# No arguments → show usage
+if [[ $# -eq 0 ]]; then
+  usage
+  exit 0
+fi
+
+# Wrong number of arguments → error + usage
+if [[ $# -ne 2 ]]; then
+  echo "Error: expected 2 arguments, got $#"
+  echo
+  usage
+  exit 1
+fi
+
+IP="$1"
+USER="$2"
+
+INV="$(mktemp)"
+trap 'rm -f "$INV"' EXIT
+
+cat > "$INV" <<EOF
+[newvms]
+$IP ansible_user=$USER
+EOF
+
+echo "→ Testing SSH connectivity to $USER@$IP"
+ansible -i "$INV" newvms -m ping
+
+echo "→ Running bootstrap playbook on $IP"
+ansible-playbook -i "$INV" bootstrap.yml --ask-become-pass
+
